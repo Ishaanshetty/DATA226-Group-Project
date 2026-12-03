@@ -1,0 +1,35 @@
+name: listenbrainz-viral
+
+# Reproduce a stage from a clean checkout, e.g.
+#   mlflow run . -e train --experiment-name viral-track-forecast
+#   mlflow run . -e train --experiment-name viral-track-forecast -P neg_frac=1.0 -P run_name=no-downsampling
+#   mlflow run . -e train --experiment-name viral-track-forecast -P embargo_weeks=0   # original, leaky split
+# Needs MLFLOW_TRACKING_URI (http://localhost:5001 on the host) and Java 17 for PySpark.
+# The package lives in src/, so every command sets PYTHONPATH=src (nothing pip-installs it).
+# The train entry point never touches the model registry (--no-register): a reproduction
+# must not move @champion. Promote deliberately with `make train`.
+python_env: python_env.yaml
+
+entry_points:
+  # etl and score write the REAL data folder and Redis database 0 (use `make sample` for a sandbox).
+  etl:
+    command: "PYTHONPATH=src python -m lbviral.etl.bronze && PYTHONPATH=src python -m lbviral.etl.silver && PYTHONPATH=src python -m lbviral.etl.features"
+  train:
+    parameters:
+      neg_frac: {type: float, default: 0.5}   # champion run used 0.5 (negatives kept in TRAIN only)
+      val_weeks: {type: int, default: 2}
+      test_weeks: {type: int, default: 2}
+      embargo_weeks: {type: int, default: 2}  # = label horizon; 0 = the original no-gap split the current champion used
+      run_name: {type: string, default: "model-selection"}
+    command: >-
+      PYTHONPATH=src python -m lbviral.ml.train --neg-frac {neg_frac} --val-weeks {val_weeks}
+      --test-weeks {test_weeks} --embargo-weeks {embargo_weeks} --run-name {run_name} --no-register
+  score:
+    command: "PYTHONPATH=src python -m lbviral.ml.batch_score"
+  serve:
+    # Week 9 pattern: MLflow's own REST server for the registered champion
+    # (POST /invocations returns the predicted class; the FastAPI service in
+    # lbviral.serving returns the viral probability instead).
+    parameters:
+      port: {type: int, default: 5002}
+    command: "mlflow models serve -m models:/viral_track@champion -p {port} --env-manager local"

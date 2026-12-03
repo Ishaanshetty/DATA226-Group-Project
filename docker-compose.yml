@@ -1,0 +1,149 @@
+name: lbviral
+
+x-app-env: &app-env
+  PYTHONPATH: /opt/lbviral/src
+  LB_DATA_DIR: /opt/lbviral/data
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+  REDIS_HOST: redis
+  KAFKA_BOOTSTRAP: kafka:9092
+  SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-8g}
+  SPARK_SHUFFLE_PARTITIONS: ${SPARK_SHUFFLE_PARTITIONS:-64}
+  LB_WINDOW_DAYS: ${LB_WINDOW_DAYS:-183}
+  LB_REPLAY_DAYS: ${LB_REPLAY_DAYS:-14}
+  LB_DUMP_NAME: ${LB_DUMP_NAME:-listenbrainz-dump-2789-20261115-000003-full}
+  LB_GROWTH_RATIO: ${LB_GROWTH_RATIO:-3.0}
+  LB_MIN_FUTURE_LISTENERS: ${LB_MIN_FUTURE_LISTENERS:-30}
+  LB_MIN_LISTENERS: ${LB_MIN_LISTENERS:-5}
+
+x-app: &app
+  build: { context: ., dockerfile: docker/Dockerfile }
+  image: lbviral-app:latest
+  environment: *app-env
+  volumes:
+    - ./src:/opt/lbviral/src
+    - ./ui:/opt/lbviral/ui
+    - ./data:/opt/lbviral/data
+    - ivy-cache:/root/.ivy2
+
+services:
+  redis:
+    image: redis:7.4-alpine
+    ports: ["6379:6379"]
+    # Left without healthcheck/restart on purpose: Redis has no volume, and changing this
+    # service's definition makes Compose recreate it (wiping the leaderboard) on next `up`.
+
+  kafka:
+    image: apache/kafka:3.8.1
+    ports: ["127.0.0.1:9094:9094"]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_NUM_PARTITIONS: 4
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+      interval: 15s
+      timeout: 20s
+      retries: 10
+      start_period: 20s
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.17.2
+    ports: ["127.0.0.1:5001:5000"]  # host 5000 is taken by macOS AirPlay
+    command: >
+      mlflow server --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --artifacts-destination /mlflow/artifacts --serve-artifacts
+    volumes: ["./mlflow:/mlflow"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 15s
+      retries: 10
+      start_period: 20s
+
+  airflow:
+    build: { context: ., dockerfile: docker/Dockerfile.airflow }
+    image: lbviral-airflow:latest
+    # ./airflow is bind-mounted, so a webserver PID file left by an earlier container survives. If a new
+    # process happens to get the same PID, the webserver thinks it is already running and exits.
+    command: bash -c "rm -f /opt/airflow/airflow-webserver.pid && exec airflow standalone"
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      <<: *app-env
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/lbviral/dags
+    volumes:
+      - ./dags:/opt/lbviral/dags
+      - ./src:/opt/lbviral/src
+      - ./data:/opt/lbviral/data
+      - ./airflow:/opt/airflow
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      mlflow: { condition: service_healthy }
+      redis: { condition: service_started }
+
+  api:
+    <<: *app
+    command: uvicorn lbviral.serving.main:app --host 0.0.0.0 --port 8000
+    ports: ["127.0.0.1:8000:8000"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      retries: 10
+      start_period: 30s
+    depends_on:
+      mlflow: { condition: service_healthy }
+      redis: { condition: service_started }
+
+  ui:
+    <<: *app
+    command: streamlit run ui/app.py --server.port 8501 --server.address 0.0.0.0
+    ports: ["127.0.0.1:8501:8501"]
+    environment:
+      <<: *app-env
+      LB_API_URL: http://api:8000
+      LB_MLFLOW_PUBLIC_URL: http://localhost:5001
+    restart: unless-stopped
+    depends_on: [api]
+
+  # One-off jobs: docker compose run --rm runner python -m lbviral.etl.bronze
+  runner:
+    <<: *app
+    profiles: [jobs]
+    ports: ["127.0.0.1:4040:4040"]  # Spark UI
+
+  streamer:
+    <<: *app
+    profiles: [stream]
+    command: python -m lbviral.streaming.stream_features
+    ports: ["127.0.0.1:4041:4040"]
+    depends_on:
+      kafka: { condition: service_healthy }
+      mlflow: { condition: service_healthy }
+      redis: { condition: service_started }
+
+  producer:
+    <<: *app
+    profiles: [stream]
+    # Demo length: PRODUCER_ARGS="--speedup 4000 --max-events 4000000" make stream
+    command: python -m lbviral.streaming.producer ${PRODUCER_ARGS:---speedup 2000}
+    depends_on:
+      kafka: { condition: service_healthy }
+
+volumes:
+  ivy-cache:

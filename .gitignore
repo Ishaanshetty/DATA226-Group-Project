@@ -221,3 +221,33 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---- Project-specific (listenbrainz-viral) ----
+data/
+mlflow/
+airflow/
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+spark-warehouse/
+metastore_db/
+derby.log
+.DS_Store
+
+# Node dependencies for the deck/report builders (npm install recreates them)
+node_modules/
+# Airflow runtime logs
+airflow/logs/
+# Local-only working note
+HANDOFF.md
+# Report, slide deck, results and team briefing are kept separately; only the analysis scripts are committed
+deliverables/*
+!deliverables/results/
+deliverables/results/*
+!deliverables/results/scripts/
+docs/report_outline.md
+TEAM_GUIDE.md

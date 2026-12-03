@@ -1,0 +1,5 @@
+# Installed on top of the official Airflow image, constrained by Airflow's own pins.
+pyspark==3.5.3
+mlflow-skinny==2.17.2
+redis
+pyarrow
