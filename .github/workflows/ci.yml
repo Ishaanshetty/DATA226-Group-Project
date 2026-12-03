@@ -1,0 +1,49 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check src tests dags ui
+      - run: pytest -q
+        env:
+          PYTHONPATH: src
+
+  # The DAGs import Airflow, which is not in requirements-dev.txt. Parse them with the
+  # same Airflow version and constraints as docker/Dockerfile.airflow.
+  dags:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: >
+          pip install "apache-airflow==2.10.3"
+          -c https://raw.githubusercontent.com/apache/airflow/constraints-2.10.3/constraints-3.11.txt
+      - run: |
+          airflow db migrate > /dev/null
+          python -c "from airflow.models import DagBag
+          b = DagBag('dags', include_examples=False)
+          assert not b.import_errors, b.import_errors
+          assert len(b.dags) == 4, b.dag_ids
+          print(sorted(b.dag_ids))"
+        env:
+          AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+          AIRFLOW__CORE__DAGS_FOLDER: ${{ github.workspace }}/dags

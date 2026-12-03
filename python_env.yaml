@@ -1,0 +1,8 @@
+# Environment for `mlflow run .` (MLproject). 3.11 matches the Docker images and CI.
+# The real-data champion was trained on the host venv (Python 3.12, see the model's own
+# python_env.yaml in MLflow); both pin the same requirements.txt.
+python: "3.11"
+build_dependencies:
+  - pip
+dependencies:
+  - -r requirements.txt
