@@ -56,6 +56,20 @@ clean-stream:     ## forget stream state for a fresh demo (run after stream-stop
 	-$(COMPOSE) exec -T redis redis-cli del leaderboard:live meta:stream
 	-$(COMPOSE) exec -T redis sh -c "redis-cli --scan --pattern 'live:*' | xargs -r redis-cli del"
 
+# Live demo shortcuts (all logic in scripts/demo.sh). Order: demo-setup (terminal 2) ->
+# demo-streamer (terminal 1, leave running) -> demo-producer (terminal 2) -> demo-stop.
+.PHONY: demo-setup demo-streamer demo-producer demo-check demo-stop
+demo-setup:       ## start services, check batch board + HEADSHOT, reset the stream
+	@bash scripts/demo.sh setup
+demo-streamer:    ## terminal 1: streaming job on the host
+	@bash scripts/demo.sh streamer
+demo-producer:    ## terminal 2: start the replay (8M events, 700x) and open the dashboard
+	@bash scripts/demo.sh producer
+demo-check:       ## is the API up, batch board loaded, HEADSHOT findable?
+	@bash scripts/demo.sh check
+demo-stop:        ## stop the replay and pause containers (keeps Redis data; Ctrl-C terminal 1 too)
+	@bash scripts/demo.sh stop
+
 # `make sample` is fully isolated from the real pipeline: its own data folder (data/_sample),
 # MLflow experiment and registered model, and Redis database 1. It can never overwrite the real
 # silver/gold/replay data, viral_track@champion, or the demo leaderboards in Redis database 0.
