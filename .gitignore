@@ -244,10 +244,21 @@ node_modules/
 airflow/logs/
 # Local-only working note
 HANDOFF.md
-# Report, slide deck, results and team briefing are kept separately; only the analysis scripts are committed
+# deliverables/: commit only the analysis scripts and the finished report and deck documents.
+# Build scripts, figures, run outputs and node_modules stay local.
 deliverables/*
 !deliverables/results/
 deliverables/results/*
 !deliverables/results/scripts/
+!deliverables/report/
+deliverables/report/*
+!deliverables/report/*.pdf
+!deliverables/report/*.docx
+!deliverables/presentation/
+deliverables/presentation/*
+!deliverables/presentation/*.pdf
+!deliverables/presentation/*.pptx
+# Office lock files created while a document is open
+~$*
 docs/report_outline.md
 TEAM_GUIDE.md
